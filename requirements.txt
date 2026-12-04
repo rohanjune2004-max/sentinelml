@@ -2,6 +2,9 @@ numpy
 scipy
 scikit-learn
 pydantic
-starlette
+fastapi
+# fastapi 0.165.1 crashes on every request with opentelemetry-api 1.46.0 (moved logger provider).
+opentelemetry-api<1.46
+sqlalchemy
 uvicorn
 pytest

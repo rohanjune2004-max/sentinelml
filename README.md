@@ -19,7 +19,7 @@ The web type check and a clean `npm install` have not been run yet. Commit `web/
     simulator or /ingest/* -> bounded queue -> detector (z-score, EWMA, Isolation Forest; 2-of-3 vote)
                                             -> log templates and clusters
                                             -> incidents -> BM25 + LSA with rank fusion -> runbooks
-    SQLite <- pipeline -> Server-Sent Events -> React + TypeScript dashboard
+    SQLite (SQLAlchemy) <- pipeline -> FastAPI, Server-Sent Events -> React + TypeScript dashboard
 
 ## Evaluation (SYNTHETIC data, 20 held-out fault episodes)
 | Model | Precision | Recall | F1 | False positive rate |
@@ -70,7 +70,8 @@ Findings on the tuning split only (not validated):
 - Point F1 rewards alarming often, so it is a poor objective on its own here.
 
 ## Substitutions and limits
-- Starlette rather than FastAPI; `sqlite3` rather than SQLAlchemy.
+- FastAPI with SQLAlchemy Core on SQLite. Request bodies are validated by hand to keep a 512 KiB size cap,
+  so `/docs` lists the routes but not their body schemas. Errors are JSON `{"detail": ...}`.
 - React with esbuild rather than Next.js; plain CSS rather than Tailwind.
 - "Dense" retrieval is TF-IDF + truncated SVD (LSA), not neural embeddings.
 - Simulator and postmortems are fictional and AI-written; results are not production evidence.

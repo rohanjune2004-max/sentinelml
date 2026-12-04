@@ -1,4 +1,4 @@
-# Build contract (Python 3.13; allowed libs: numpy, scipy, scikit-learn, pydantic, starlette, uvicorn, stdlib, pytest. No installs, no network.)
+# Build contract (Python 3.13; allowed libs: numpy, scipy, scikit-learn, pydantic, fastapi, sqlalchemy, uvicorn, stdlib, pytest. No installs, no network.)
 
 METRICS = ("cpu","memory","latency_ms","error_rate","rps")   # cpu/memory in percent, error_rate in percent
 SCENARIOS = ("memory_leak","db_lockup","traffic_spike","latency_spike","cascading_500")

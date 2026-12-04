@@ -97,7 +97,7 @@ def _live_diagnosis(det, points, fault_start):
         pipe.add_logs(point["logs"])
         pipe.add_metrics(point["metrics"])
     found = [x for x in store.recent("incidents", 100) if x["started_at"] >= fault_start]
-    store.db.close()
+    store.close()
     return (found[0]["matches"] if found else []), len(found)
 
 

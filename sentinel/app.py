@@ -7,13 +7,10 @@ import os
 import secrets
 from pathlib import Path
 
-from starlette.applications import Starlette
-from starlette.exceptions import HTTPException
-from starlette.middleware import Middleware
-from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from starlette.routing import Mount, Route
-from starlette.staticfiles import StaticFiles
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from .ml import evaluate
 from .ml.simulator import METRICS, SCENARIOS, Simulator
@@ -80,7 +77,7 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
                     state["inbox"].put_nowait((kind, payload, source))
             state["pipeline"].detector.reset()
 
-    async def ingest_metrics(request):
+    async def ingest_metrics(request: Request):
         authorise(request)
         data = await read_json(request)
         try:
@@ -95,7 +92,7 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
         pause_simulator()
         return response
 
-    async def ingest_logs(request):
+    async def ingest_logs(request: Request):
         authorise(request)
         logs = (await read_json(request)).get("logs")
         if not isinstance(logs, list) or not 0 < len(logs) <= 500:
@@ -111,12 +108,11 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
         pause_simulator()
         return response
 
-    async def simulate_scenario(request):
+    async def simulate_scenario(request: Request, name: str):
         authorise(request)
         # Custom header: browsers cannot send it cross-site without a CORS preflight.
         if request.headers.get("x-sentinel") != "1":
             raise HTTPException(403, "missing x-sentinel header")
-        name = request.path_params["name"]
         if name != "normal" and name not in SCENARIOS:
             raise HTTPException(404, "unknown scenario")
         if not simulate:
@@ -127,20 +123,20 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
         state["sim"].start(name)
         return JSONResponse({"scenario": name})
 
-    async def current(request):
+    async def current():
         return JSONResponse({"points": state["store"].recent("points", 300),
                              "incidents": state["store"].recent("incidents", 50)[::-1],
                              "clusters": state["pipeline"].clusters})
 
-    async def replay(request):
-        incident = state["store"].incident(request.path_params["incident_id"])
+    async def replay(incident_id: int):
+        incident = state["store"].incident(incident_id)
         if not incident:
             raise HTTPException(404, "no such incident")
         end = incident["ended_at"] or float("inf")
         points = state["store"].points_between(incident["started_at"] - 20, min(end, 1e12))
         return JSONResponse({"incident": incident, "points": points})
 
-    async def evaluation(request):
+    async def evaluation():
         task = state.get("evaluation")
         if task is None or (task.done() and task.exception()):
             task = state["evaluation"] = asyncio.create_task(asyncio.to_thread(evaluate.run))
@@ -148,7 +144,7 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
             return JSONResponse({"status": "running"}, 202)
         return JSONResponse(task.result())
 
-    async def stream(request):
+    async def stream():
         if len(listeners) >= 50:
             raise HTTPException(503, "too many stream clients")
         queue = asyncio.Queue(maxsize=200)
@@ -203,23 +199,22 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
         yield
         for task in tasks:
             task.cancel()
-        state["store"].db.close()
+        state["store"].close()
 
-    routes = [
-        Route("/ingest/metrics", ingest_metrics, methods=["POST"]),
-        Route("/ingest/logs", ingest_logs, methods=["POST"]),
-        Route("/api/simulate/{name}", simulate_scenario, methods=["POST"]),
-        Route("/api/state", current),
-        Route("/api/stream", stream),
-        Route("/api/evaluation", evaluation),
-        Route("/api/incidents/{incident_id:int}/replay", replay),
-    ]
+    app = FastAPI(title="SentinelML", lifespan=lifespan)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+    app.post("/ingest/metrics", status_code=202)(ingest_metrics)
+    app.post("/ingest/logs", status_code=202)(ingest_logs)
+    app.post("/api/simulate/{name}")(simulate_scenario)
+    app.get("/api/state")(current)
+    app.get("/api/stream")(stream)
+    app.get("/api/evaluation")(evaluation)
+    app.get("/api/incidents/{incident_id}/replay")(replay)
     if DIST.is_dir():
-        routes.append(Mount("/", StaticFiles(directory=DIST, html=True)))
+        app.mount("/", StaticFiles(directory=DIST, html=True))
     else:
-        routes.append(Route("/", lambda r: PlainTextResponse("Build the dashboard: cd web && npm run build")))
-    return Starlette(routes=routes, lifespan=lifespan,
-                     middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=hosts)])
+        app.get("/", response_class=PlainTextResponse)(lambda: "Build the dashboard: cd web && npm run build")
+    return app
 
 
 def main():
