@@ -1,0 +1,236 @@
+[
+  {
+    "id": "PM-001",
+    "title": "Session cache never evicted entries on timeout path",
+    "scenario": "memory_leak",
+    "symptoms": "Resident memory on the session-service pods climbed from about 600 MB to the 2 GB limit over roughly 36 hours, followed by OOMKilled restarts every 4 to 5 hours. Heap dumps showed the LRU cache holding roughly 1.9 million entries while its configured max size was 50,000. Logs contained repeated 'cache size 1948213 exceeds soft limit' warnings with no matching eviction messages.",
+    "cause": "Entries were inserted before the upstream call and only removed on the success path. Requests that hit the 5 second upstream timeout threw an exception before the removal code ran, so those entries stayed in the cache indefinitely.",
+    "remediation": [
+      "Move cache removal into a finally block so timed-out and failed requests always release their entries.",
+      "Enforce the max-size bound by adding a hard limit check in the put path, not only a background sweep.",
+      "Add a cache_entries gauge and alert when it exceeds 80 percent of the configured maximum.",
+      "Redeploy with a canary, confirm steady-state heap over 48 hours, and remove the temporary nightly restart cron."
+    ]
+  },
+  {
+    "id": "PM-002",
+    "title": "Per-request event listeners accumulated on a singleton client",
+    "scenario": "memory_leak",
+    "symptoms": "Heap usage on the notification gateway grew steadily during business hours and only partly recovered overnight. GC logs showed old-generation occupancy rising from 40 percent to 91 percent before each full collection. A warning reading 'MaxListenersExceededWarning: 11 abort listeners added' appeared in the logs every few minutes.",
+    "cause": "A shared HTTP client singleton attached an abort listener to its signal on every outgoing request and never detached it. Listener objects and the closures they captured, including request bodies, were retained for the life of the process.",
+    "remediation": [
+      "Use AbortSignal.any or a single long-lived controller per request, and remove the listener in a finally block after the request completes.",
+      "Write a regression test that issues 1,000 requests and asserts the listener count on the shared signal stays flat.",
+      "Add a heap snapshot comparison to the staging load test so growth in retained objects fails the pipeline.",
+      "Ship the fix behind the existing client version bump and watch old-generation occupancy for one full business week."
+    ]
+  },
+  {
+    "id": "PM-003",
+    "title": "ThreadLocal buffers retained after library upgrade",
+    "scenario": "memory_leak",
+    "symptoms": "The report-export service's heap grew by about 150 MB per day, and full GC pauses increased from 0.2 seconds to 3.4 seconds. Heap histograms showed large byte[] arrays of 4 MB each held by worker threads in the pool. The application logged 'Pool thread 17 allocated 4194304 bytes, buffer retained' during each export job.",
+    "cause": "A serialization library upgrade switched its internal buffer pool to a ThreadLocal cache with no size cap. Because the export jobs ran on a fixed thread pool that never shrinks, the largest buffer seen by each thread stayed reachable after every job finished.",
+    "remediation": [
+      "Pin the serialization library to the previous minor version until a fix is available upstream.",
+      "Call the library's buffer release method at the end of each export job, or configure a maximum buffer size if the option exists.",
+      "Lower the worker pool's thread keep-alive or cap the per-thread buffer size in the job runner.",
+      "Add a dashboard panel for old-generation size after GC and alert on a sustained upward trend over 24 hours."
+    ]
+  },
+  {
+    "id": "PM-004",
+    "title": "Schema migration held an exclusive lock on the orders table",
+    "scenario": "db_lockup",
+    "symptoms": "Checkout requests timed out for about 14 minutes during a weekday deployment window, and the connection pool showed 200 of 200 connections waiting. The database log showed 'process 48213 waiting for AccessExclusiveLock on relation orders' repeated for each blocked query. The migration job's session appeared in pg_stat_activity running ALTER TABLE orders ADD COLUMN for the entire period.",
+    "cause": "The migration added a column with a volatile default value, which forced Postgres to rewrite the whole table while holding an ACCESS EXCLUSIVE lock. Every read and write on orders queued behind that lock, and the queue built up faster than the pool could drain it.",
+    "remediation": [
+      "Split the change into two steps: add the nullable column first, then backfill rows in batches of 5,000 with short commits.",
+      "Set lock_timeout to 3 seconds and statement_timeout to a sane value in the migration runner so a blocked DDL statement fails fast.",
+      "Add a CI check that rejects migrations containing ALTER TABLE statements that rewrite tables on large tables.",
+      "Schedule future DDL outside peak hours and require a lock-queue check in the change checklist."
+    ]
+  },
+  {
+    "id": "PM-005",
+    "title": "Background job held transactions open across external HTTP calls",
+    "scenario": "db_lockup",
+    "symptoms": "The inventory database's active connection count stayed at its 150 ceiling for several hours, and pg_stat_activity showed many sessions in the state 'idle in transaction' lasting over 90 seconds. Application logs reported 'HikariPool-1 - Connection is not available, request timed out after 30000ms' on the reservation service. Row-level waits on the stock_levels table spiked, with one blocking session holding locks for 412 seconds.",
+    "cause": "A nightly sync job opened a database transaction, updated stock rows, and then called a slow supplier API before committing. Each supplier call that took several seconds held row locks and a pooled connection, so concurrent reservations queued behind them.",
+    "remediation": [
+      "Restructure the job so the supplier API call happens before the transaction opens, and keep the transaction to the database writes only.",
+      "Set idle_in_transaction_session_timeout to 60 seconds on the job role to limit damage from future mistakes.",
+      "Give the sync job its own connection pool so it cannot starve the reservation service.",
+      "Add a metric for transaction duration by application name and page on p95 values above 5 seconds."
+    ]
+  },
+  {
+    "id": "PM-006",
+    "title": "Bulk delete without an index on a foreign key column",
+    "scenario": "db_lockup",
+    "symptoms": "A data-retention job deleting old events caused the reporting database to stall, with CPU at 100 percent on one core and query latency for unrelated tables rising above 30 seconds. The job log showed 'DELETE FROM events WHERE created_at < now() - interval 365 days, rows affected 0 after 1800s' and the planner trace in the slow query log showed sequential scans on the child table audit_entries. Lock wait events lasted until the job was killed manually.",
+    "cause": "The audit_entries table referenced events through a foreign key with no index on the referencing column. Each parent row deleted triggered a full scan of the child table to check references, and a single transaction covered about 3 million deletes, so locks and scans compounded.",
+    "remediation": [
+      "Create the missing index on audit_entries.event_id using CREATE INDEX CONCURRENTLY during a quiet period.",
+      "Rewrite the retention job to delete in batches of 10,000 rows with a pause between batches.",
+      "Add a query that lists foreign keys without a supporting index and run it in the weekly schema review.",
+      "Document the retention job's expected runtime and add an alert when a single delete exceeds 10 minutes."
+    ]
+  },
+  {
+    "id": "PM-007",
+    "title": "Marketing campaign linked to an uncached listing endpoint",
+    "scenario": "traffic_spike",
+    "symptoms": "Requests per second to the catalog origin rose from 900 to 14,000 within 25 minutes of a newsletter send. Origin CPU saturated at 98 percent, and the load balancer returned 503 responses with a rate of about 22 percent. Autoscaling logs read 'desired capacity 24 reached max capacity 24, scale-out blocked' for the duration of the spike.",
+    "cause": "The campaign linked to a product listing URL that carried a per-user tracking parameter, and the CDN treated each variant as a separate cache key. Because the endpoint was not marked cacheable, almost every request reached the origin, and the autoscaler's maximum was set for normal traffic.",
+    "remediation": [
+      "Strip the tracking parameter at the edge and add a cache rule for the listing path so the query string does not fragment the cache.",
+      "Raise the autoscaling maximum for the catalog service and set a scheduled scale-up ahead of planned campaigns.",
+      "Enable request coalescing at the CDN so simultaneous misses for the same key collapse into one origin request.",
+      "Add a campaign checklist item requiring a load estimate and a cache-hit check on the landing URL."
+    ]
+  },
+  {
+    "id": "PM-008",
+    "title": "Mobile app retry storm on rate-limit responses",
+    "scenario": "traffic_spike",
+    "symptoms": "The API gateway recorded a jump from 40,000 to 310,000 requests per minute within 10 minutes of a mobile app release, with the same device IDs repeating dozens of times per second. The access log filled with '429 Too Many Requests' entries for the /v2/sync endpoint, and client-reported retry counts averaged 47 per session. Gateway rate-limit counters showed the limit being hit for nearly every user.",
+    "cause": "The new app version retried any non-2xx response immediately and without backoff, including 429 responses that carried a Retry-After header. Each retry counted against the rate limit again, which generated more 429s and more retries.",
+    "remediation": [
+      "Ship a client hotfix that honors Retry-After and applies exponential backoff with jitter to 429 and 503 responses.",
+      "Lower the per-device request budget temporarily at the gateway and return a clear retry hint in the response body.",
+      "Add a client-side circuit breaker that pauses sync for five minutes after three consecutive rate-limit responses.",
+      "Add a release gate that replays a sample of rate-limited responses against the client before rollout."
+    ]
+  },
+  {
+    "id": "PM-009",
+    "title": "Crawler bypassed search cache with unique query strings",
+    "scenario": "traffic_spike",
+    "symptoms": "The search service's cache hit ratio dropped from 81 percent to 6 percent over one afternoon, and p95 latency went from 120 ms to 2.8 seconds. Access logs showed roughly 60 requests per second from a small set of IP ranges, each using a different sort parameter combination. The search index replicas logged 'query cache miss rate 94 percent, evaluating facets' repeatedly.",
+    "cause": "An unauthenticated crawler enumerated filter and sort combinations, and every combination produced a new cache key. The cache had no normalization of parameter order or ignored parameters, so the crawler effectively turned the cache into a pass-through.",
+    "remediation": [
+      "Normalize query parameters before building the cache key, including sorting keys and dropping unknown parameters.",
+      "Add rate limits per IP range for unauthenticated search traffic and return 429 with Retry-After.",
+      "Block disallowed filter combinations in robots rules and the search route so crawlers cannot enumerate them.",
+      "Track cache hit ratio per endpoint and alert when it falls below 50 percent for 15 minutes."
+    ]
+  },
+  {
+    "id": "PM-010",
+    "title": "Heap resize caused long stop-the-world GC pauses",
+    "scenario": "latency_spike",
+    "symptoms": "The p99 latency on the pricing API rose from 180 ms to 2.1 seconds starting shortly after a config change, while p50 stayed near 60 ms. GC logs showed pauses of 1.6 to 1.9 seconds, labeled 'Pause Full (G1 Evacuation Compaction)', appearing about every 40 seconds. Error budgets were consumed quickly because downstream timeouts were set to 1.5 seconds.",
+    "cause": "The heap maximum was raised from 4 GB to 12 GB to fix an unrelated memory issue, but the young generation was left at its default percentage. Collections happened less often but each one had to evacuate a much larger live set, so pauses grew.",
+    "remediation": [
+      "Roll back the heap change and rerun the load test at the original size to confirm the regression is gone.",
+      "Set an explicit pause-time target and a fixed young generation size in the JVM flags, then retest at the larger size.",
+      "Reduce the live set by replacing the large in-memory rate table with a bounded cache.",
+      "Add a GC pause p99 metric to the service dashboard and alert when it exceeds 500 ms."
+    ]
+  },
+  {
+    "id": "PM-011",
+    "title": "Service client disabled connection reuse and renegotiated TLS",
+    "scenario": "latency_spike",
+    "symptoms": "Average response time for the shipping-quote service's calls to the carrier gateway increased from 90 ms to 640 ms after a library update. Packet captures and client traces showed a full TLS handshake on nearly every request, and the gateway's connection count rose by a factor of 15. The client logged 'connection established, keep-alive disabled by configuration' at debug level on each call.",
+    "cause": "A shared configuration template set the keep-alive option to false while the default pool size was left unchanged. Each request opened a new TCP connection and TLS session, so handshake cost was paid on every call and the gateway's file descriptor usage increased.",
+    "remediation": [
+      "Re-enable keep-alive in the shared client template and set a pool size and idle timeout that match the carrier gateway's limits.",
+      "Add an integration test that asserts connection reuse by checking the number of new connections across a batch of calls.",
+      "Enable TLS session resumption on the client if the gateway supports it.",
+      "Review the config template change history and require review for changes to client transport settings."
+    ]
+  },
+  {
+    "id": "PM-012",
+    "title": "Snapshot job exhausted shared storage IOPS",
+    "scenario": "latency_spike",
+    "symptoms": "Write latency on the shared storage volume used by the message broker rose from 2 ms to 180 ms during the 02:00 to 03:30 window for three nights in a row. The broker logged 'fsync took 412 ms, slow disk detected' and consumers reported growing lag on the orders topic. Storage vendor metrics showed the volume hitting its burst IOPS limit and staying throttled until the snapshot finished.",
+    "cause": "A nightly backup snapshot ran on the same volume as the broker's commit log without I/O priority or a separate throughput budget. The volume's baseline IOPS was exceeded during the snapshot, and the broker's synchronous writes queued behind it.",
+    "remediation": [
+      "Move the backup job to a dedicated volume or a snapshot target that does not share IOPS with the broker.",
+      "Throttle the backup read rate with an explicit bandwidth limit as an interim measure.",
+      "Provision the broker's volume with higher baseline IOPS or switch to a volume class with guaranteed throughput.",
+      "Add a dashboard for volume throttle events and alert when write latency exceeds 20 ms for five minutes."
+    ]
+  },
+  {
+    "id": "PM-013",
+    "title": "Payment timeouts triggered retry amplification into inventory",
+    "scenario": "cascading_500",
+    "symptoms": "Checkout error rates rose from 0.2 percent to 38 percent over about 12 minutes, and the inventory service's error rate climbed to 60 percent shortly after. Logs in checkout showed 'payment-client: upstream timeout after 8000ms, retrying 3 of 3' and inventory logs showed 'pool exhausted, rejecting reserve request'. No circuit breaker state changes were recorded at any point during the incident.",
+    "cause": "The payment provider slowed down, and checkout retried each timed-out payment call three times with no backoff. The extra calls also made the reserve step run repeatedly for the same cart, which overloaded inventory and turned a single-dependency slowdown into a multi-service failure.",
+    "remediation": [
+      "Add a circuit breaker around the payment client with a half-open probe and a failure threshold of 50 percent over 30 seconds.",
+      "Make payment retries idempotent using a stable idempotency key and cap total attempts at two.",
+      "Move the reserve call behind a queue so it runs once per successful payment authorization.",
+      "Set per-dependency bulkheads so the inventory pool cannot be exhausted by one caller."
+    ]
+  },
+  {
+    "id": "PM-014",
+    "title": "Incompatible response shape deployed to a shared contract",
+    "scenario": "cascading_500",
+    "symptoms": "Three downstream services began returning 500 errors within two minutes of a deploy to the profile service, and error rates reached 100 percent for the affected endpoints. Stack traces read 'NullPointerException at ProfileMapper.toDto: field preferences.locale is null' in the consumers. The profile service itself reported 200 responses throughout, so its own dashboards looked healthy.",
+    "cause": "The profile service made a field that consumers depended on optional in its response by omitting it for users created before a migration. The consumers' generated clients treated the missing field as a required non-null value and threw during deserialization.",
+    "remediation": [
+      "Roll back the profile service to the previous version and confirm error rates return to baseline.",
+      "Backfill the missing locale field for legacy profiles, or return an explicit default in the response.",
+      "Add contract tests that run each consumer's client against the provider's staging build before deploy.",
+      "Require a versioned schema change process for any field whose presence changes in a shared response."
+    ]
+  },
+  {
+    "id": "PM-015",
+    "title": "Auth token cache flush caused thundering herd at the gateway",
+    "scenario": "cascading_500",
+    "symptoms": "The backend-for-frontend began returning 500 responses at a rate of 45 percent for about 4 minutes after a scheduled key rotation. Gateway logs showed '502 Bad Gateway from upstream auth-svc, connection refused' and auth-svc CPU spiked to 100 percent with request volume about 20 times normal. The BFF logged 'upstream 502 mapped to internal error' for every affected call.",
+    "cause": "The rotation job flushed the entire token validation cache at once, so every BFF instance sent validation requests to auth-svc simultaneously. The auth service's connection limit was reached, its failures surfaced as 502 at the gateway, and the BFF translated those into 500 errors for end users.",
+    "remediation": [
+      "Stagger cache invalidation so entries expire over a window instead of being flushed at a single moment.",
+      "Keep the previous signing key valid for a grace period so validation does not depend on an immediate cache refresh.",
+      "Map upstream 502 and 503 responses to 503 with Retry-After in the BFF instead of 500.",
+      "Add a request coalescing layer for token validation so identical concurrent lookups share one upstream call."
+    ]
+  },
+  {
+    "id": "PM-016",
+    "title": "Log rotation disabled and volume filled to capacity",
+    "scenario": "other",
+    "symptoms": "The primary database host reported 'No space left on device' on /var, and writes to the write-ahead log failed, halting all transactions. Disk usage on /var rose from 61 percent to 100 percent over six days, and a directory listing showed a single application log file at 412 GB. The logrotate status file had no entries for the application since the previous week.",
+    "cause": "A configuration change moved the application's log directory into /var but removed its logrotate stanza during a cleanup of an unrelated package. Debug logging was left enabled after an earlier investigation, so the file grew without any size or age limit.",
+    "remediation": [
+      "Free space immediately by truncating the oversized debug log after confirming it is no longer needed, and restart the database to resume WAL writes.",
+      "Restore the logrotate stanza for the application and verify it with logrotate -d before the next scheduled run.",
+      "Turn off debug logging in production and add a configuration check that rejects debug level outside staging.",
+      "Alert on filesystem usage at 75 and 90 percent, and move the database WAL to a separate volume."
+    ]
+  },
+  {
+    "id": "PM-017",
+    "title": "Wildcard TLS certificate expired before automated renewal",
+    "scenario": "other",
+    "symptoms": "Customer-facing HTTPS endpoints began failing at 00:00 UTC, and clients logged 'x509: certificate has expired or is not yet valid'. Monitoring for the certificate's expiry date had been silenced after an earlier migration, so no alert fired. The renewal job's logs showed 'challenge type http-01 not supported for wildcard identifier, skipping' for the previous 30 days.",
+    "cause": "The renewal automation was switched to the HTTP challenge type during a refactor, but wildcard certificates require the DNS challenge. Renewals silently skipped for a month, and expiry monitoring for that certificate had been disabled during the migration.",
+    "remediation": [
+      "Install a renewed certificate on the edge load balancers immediately and confirm the chain with an external TLS check.",
+      "Switch the renewal job to the DNS-01 challenge for wildcard names and test a dry run against the staging zone.",
+      "Re-enable expiry monitoring for every certificate and alert at 30, 14, and 7 days before expiry.",
+      "Fail the renewal job loudly on any skipped identifier, instead of logging and exiting successfully."
+    ]
+  },
+  {
+    "id": "PM-018",
+    "title": "Internal resolver forwarded to a decommissioned upstream",
+    "scenario": "other",
+    "symptoms": "Internal service-to-service calls began failing with 'lookup payments.internal on 10.0.0.2:53: server misbehaving' across several clusters at the same time. The resolver's logs showed SERVFAIL responses for internal zones and timeouts from the forwarder address 10.0.8.15. External name resolution continued to work, which made the problem look like an application fault at first.",
+    "cause": "The internal resolver's forwarding list still pointed to an upstream resolver that had been decommissioned as part of a network migration. Queries for internal zones were forwarded to it first, and because it did not answer, the resolver returned SERVFAIL rather than trying the next forwarder.",
+    "remediation": [
+      "Update the resolver's forwarder list to the current upstream addresses and reload the configuration on each instance.",
+      "Confirm resolution from a sample of clusters with dig against each internal zone before closing the incident.",
+      "Add a pre-decommission check that searches resolver and DHCP configurations for the retiring address.",
+      "Add synthetic DNS probes for critical internal names with alerts on failure rate above 1 percent over five minutes."
+    ]
+  }
+]

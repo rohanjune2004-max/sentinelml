@@ -1,0 +1,73 @@
+# SentinelML
+Telemetry anomaly detection with log clustering and runbook retrieval, running fully locally.
+
+![Live dashboard](docs/live.png)
+
+## Quick start (Python 3.13, Node 22)
+    python -m venv .venv
+    source .venv/bin/activate          # Windows: .venv\Scripts\activate
+    pip install -r requirements.txt
+    cd web && npm install && npm run build && cd ..
+    python -m sentinel.app             # http://127.0.0.1:8000
+
+Tests: `python -m pytest -q`
+
+Sending data to `/ingest/*` pauses the built-in simulator; pressing a scenario button resumes it.
+The web type check and a clean `npm install` have not been run yet. Commit `web/package-lock.json` after the first install.
+
+## Architecture
+    simulator or /ingest/* -> bounded queue -> detector (z-score, EWMA, Isolation Forest; 2-of-3 vote)
+                                            -> log templates and clusters
+                                            -> incidents -> BM25 + LSA with rank fusion -> runbooks
+    SQLite <- pipeline -> Server-Sent Events -> React + TypeScript dashboard
+
+## Evaluation (SYNTHETIC data, 20 held-out fault episodes)
+| Model | Precision | Recall | F1 | False positive rate |
+|---|---|---|---|---|
+| z-score | 1.00 | 0.95 | 0.97 | 0.000 |
+| EWMA | 0.62 | 0.46 | 0.53 | 0.095 |
+| Isolation Forest | 0.95 | 0.33 | 0.49 | 0.007 |
+| Ensemble | 0.97 | 0.59 | 0.73 | 0.007 |
+
+**The plain z-score beats the ensemble here.** The simulated baseline is nearly stationary, which
+favours it. Whether the ensemble helps on real data is untested.
+The ensemble detected 20 of 20 faults. Runbook retrieval, replayed through the live pipeline:
+top-1 0.65, top-3 0.90 over 20 episodes; 19 of 20 faults produced a single incident. The quiet
+period that closes an incident (30 points) was chosen on those same episodes, so treat both as optimistic.
+
+## Evaluation on public data (NAB)
+    git clone --depth 1 https://github.com/numenta/NAB ../NAB
+    python -m sentinel.ml.nab ../NAB
+
+24 real series (`realKnownCause`, `realAWSCloudwatch`), 48 labelled windows, single-metric form of
+the detectors, no tuning. This is not the official NAB score. 10.6% of scored points are labelled anomalous.
+
+| Model | Precision | Recall | F1 | Windows hit (of 48) | False alarm episodes |
+|---|---|---|---|---|---|
+| z-score | 0.25 | 0.16 | 0.20 | 23 | 291 |
+| EWMA | 0.22 | 0.03 | 0.05 | 22 | 156 |
+| Isolation Forest | 0.22 | 0.03 | 0.06 | 19 | 370 |
+| Ensemble | 0.22 | 0.04 | 0.06 | 20 | 385 |
+
+**These detectors perform poorly on real data**, and the ensemble does not beat the z-score.
+Untested explanations: thresholds fitted on a short early period do not survive drift, and
+requiring consecutive points suppresses coverage of long labelled windows.
+
+## Substitutions and limits
+- Starlette rather than FastAPI; `sqlite3` rather than SQLAlchemy.
+- React with esbuild rather than Next.js; plain CSS rather than Tailwind.
+- "Dense" retrieval is TF-IDF + truncated SVD (LSA), not neural embeddings.
+- Simulator and postmortems are fictional and AI-written; results are not production evidence.
+- Ingested percentages must be 0 to 100.
+- Single process. Throughput has not been load-tested.
+- Intended for local use. Reads (`/api/state`, stream) have no authentication.
+
+## Configuration
+| Variable | Default | Purpose |
+|---|---|---|
+| SENTINEL_API_KEY | unset | Require `x-api-key` on ingest and simulate (the dashboard buttons do not send it) |
+| SENTINEL_SIMULATE | 1 | Set 0 to use only your own data |
+| SENTINEL_HOSTS | 127.0.0.1,localhost | Allowed Host headers |
+| SENTINEL_BIND / PORT | 127.0.0.1 / 8000 | Listen address |
+
+Built with AI assistance.
