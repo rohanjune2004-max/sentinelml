@@ -40,3 +40,11 @@ def test_flags_obfuscation_but_not_ordinary_commands(detector):
     assert not any(detector.check(c)["is_anomaly"] for c in corpus.benign(50, 99, corpus.BENIGN_TEST))
     hidden = corpus.obfuscated(20, 99, "octal_ansi_c", test_payloads=True)   # held-out family
     assert sum(detector.check(c)["is_anomaly"] for c in hidden) >= 15
+
+
+def test_check_many_matches_check(detector):
+    cmds = corpus.benign(10, 5, corpus.BENIGN_TEST) + corpus.obfuscated(10, 5, "hex_printf", test_payloads=True)
+    batch, single = detector.check_many(cmds), [detector.check(c) for c in cmds]
+    for b, o in zip(batch, single):   # batched maths can differ in the last floating-point digit
+        assert b["score"] == pytest.approx(o["score"], abs=1e-9)
+        assert {k: b[k] for k in ("is_anomaly", "votes", "reasons")} == {k: o[k] for k in ("is_anomaly", "votes", "reasons")}

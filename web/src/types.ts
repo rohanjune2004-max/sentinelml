@@ -51,12 +51,34 @@ export interface Incident {
   matches: Match[];
 }
 
-export interface LiveState { points: Point[]; incidents: Incident[]; clusters: Cluster[] }
+/** A command line flagged by the obfuscation detector. Display it as text; never run it. */
+export interface FlaggedCommand {
+  id: number;
+  ts: number;
+  command: string;
+  host: string;
+  user: string;
+  score: number;
+  is_anomaly: boolean;
+  votes: { classifier: boolean; outlier: boolean };
+  reasons: { feature: string; z: number }[];
+}
+
+export interface CommandStats { checked: number; flagged: number }
+
+export interface LiveState {
+  points: Point[];
+  incidents: Incident[];
+  clusters: Cluster[];
+  commands: FlaggedCommand[];
+  command_stats: CommandStats;
+}
 
 export type StreamEvent =
   | { type: "point"; point: Point }
   | { type: "incident"; incident: Incident }
-  | { type: "clusters"; clusters: Cluster[] };
+  | { type: "clusters"; clusters: Cluster[] }
+  | { type: "commands"; commands: FlaggedCommand[]; stats: CommandStats };
 
 export interface Replay { incident: Incident; points: Point[] }
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { CommandsView } from "./CommandsView";
 import { ErrorBoundary } from "./common";
 import { EvaluationView } from "./EvaluationView";
 import { IncidentsView } from "./IncidentsView";
@@ -8,6 +9,7 @@ import { useLive } from "./useLive";
 const TABS = [
   { id: "live", label: "Live telemetry" },
   { id: "incidents", label: "Incidents" },
+  { id: "commands", label: "Command obfuscation" },
   { id: "evaluation", label: "Evaluation lab" },
 ] as const;
 
@@ -38,6 +40,9 @@ export function App() {
             <a key={t.id} href={`#${t.id}`} aria-current={tab === t.id ? "page" : undefined}>
               {t.label}
               {t.id === "incidents" && open > 0 && <span className="badge">{open} open</span>}
+              {t.id === "commands" && live.command_stats.flagged > 0 && (
+                <span className="badge">{live.command_stats.flagged} flagged</span>
+              )}
             </a>
           ))}
         </nav>
@@ -47,6 +52,9 @@ export function App() {
         <ErrorBoundary key={tab}>
           {tab === "live" && <LiveView points={live.points} clusters={live.clusters} loaded={live.loaded} />}
           {tab === "incidents" && <IncidentsView incidents={live.incidents} loaded={live.loaded} />}
+          {tab === "commands" && (
+            <CommandsView commands={live.commands} stats={live.command_stats} loaded={live.loaded} />
+          )}
           {tab === "evaluation" && <EvaluationView />}
         </ErrorBoundary>
       </main>

@@ -1,4 +1,4 @@
-"""SQLite persistence for points, logs and incidents, through SQLAlchemy Core.
+"""SQLite persistence for points, logs, incidents and flagged commands, through SQLAlchemy Core.
 
 The schema matches the earlier sqlite3 version (id INTEGER PRIMARY KEY, body TEXT),
 so existing database files keep working.
@@ -14,7 +14,7 @@ KEEP = 20_000  # newest rows kept per stream table
 metadata = MetaData()
 TABLES = {
     name: Table(name, metadata, Column("id", Integer, primary_key=True), Column("body", Text, nullable=False))
-    for name in ("points", "logs", "incidents")
+    for name in ("points", "logs", "incidents", "commands")
 }
 
 
@@ -39,10 +39,14 @@ class Store:
                 conn.execute(delete(t).where(t.c.id <= row_id - KEEP))
         return row_id
 
-    def save_incident(self, incident):
-        t = TABLES["incidents"]
+    def save(self, table, body):
+        """Overwrite the row whose id is body["id"]."""
+        t = TABLES[table]
         with self.engine.begin() as conn:
-            conn.execute(update(t).where(t.c.id == incident["id"]).values(body=json.dumps(incident)))
+            conn.execute(update(t).where(t.c.id == body["id"]).values(body=json.dumps(body)))
+
+    def save_incident(self, incident):
+        self.save("incidents", incident)
 
     def recent(self, table, limit):
         t = TABLES[table]

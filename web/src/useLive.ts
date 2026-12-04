@@ -4,6 +4,7 @@ import { errorText } from "./format";
 import type { Incident, LiveState, Point, StreamEvent } from "./types";
 
 export const MAX_POINTS = 300;
+export const MAX_COMMANDS = 100;
 const RETRY_MS = 3000;
 
 export type Connection = "connecting" | "live" | "reconnecting";
@@ -32,6 +33,11 @@ function apply(state: LiveState, ev: StreamEvent): LiveState {
       return { ...state, incidents: upsert(state.incidents, ev.incident) };
     case "clusters":
       return { ...state, clusters: ev.clusters };
+    case "commands": {
+      const seen = new Set(state.commands.map((c) => c.id));
+      const added = ev.commands.filter((c) => !seen.has(c.id));
+      return { ...state, commands: [...state.commands, ...added].slice(-MAX_COMMANDS), command_stats: ev.stats };
+    }
     default:
       return state;
   }
@@ -39,7 +45,9 @@ function apply(state: LiveState, ev: StreamEvent): LiveState {
 
 /** Initial /api/state snapshot plus SSE updates; re-syncs after every (re)connect. */
 export function useLive() {
-  const [state, setState] = useState<LiveState>({ points: [], incidents: [], clusters: [] });
+  const [state, setState] = useState<LiveState>({
+    points: [], incidents: [], clusters: [], commands: [], command_stats: { checked: 0, flagged: 0 },
+  });
   const [connection, setConnection] = useState<Connection>("connecting");
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +73,8 @@ export function useLive() {
           points: mergePoints([], snap.points ?? []),
           incidents: snap.incidents ?? [],
           clusters: snap.clusters ?? [],
+          commands: (snap.commands ?? []).slice(-MAX_COMMANDS),
+          command_stats: snap.command_stats ?? { checked: 0, flagged: 0 },
         };
         const queued = pending ?? [];
         pending = null;

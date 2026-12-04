@@ -10,7 +10,7 @@ Telemetry anomaly detection with log clustering and runbook retrieval, running f
     cd web && npm install && npm run build && cd ..
     python -m sentinel.app             # http://127.0.0.1:8000
 
-Tests: `python -m pytest -q` (32 pass). Checked on Python 3.14.6 and Node 26 locally, and on Python 3.13
+Tests: `python -m pytest -q` (36 pass). Checked on Python 3.14.6 and Node 26 locally, and on Python 3.13
 and Node 22 in CI, where the tests, `npm run typecheck` and `npm run build` pass.
 
 Sending data to `/ingest/*` pauses the built-in simulator; pressing a scenario button resumes it.
@@ -84,12 +84,27 @@ files have not been scored since the split, so none of the changes below has bee
   band with a fixed width, reached z-score F1 0.147 but with 1,435 false alarm episodes on 12 files.
 - Every F1 here is below 0.15. The settings with the best point F1 also raise the most false alarms.
 
-## 3. Command-log anomaly module (SYNTHETIC data)
+## 3. Command obfuscation detector (SYNTHETIC data)
     python -m sentinel.ml.commands              # final report
     python -m sentinel.ml.commands --validate   # validation inside the training data
 
-`sentinel/ml/commands.py` flags obfuscated shell command lines. `CommandAnomalyDetector.train().check(cmd)`
-returns a score, a decision and the most unusual features. It is not wired into the API or dashboard.
+`sentinel/ml/commands.py` flags shell command lines that look **obfuscated**. **It is not a malware
+detector:** in the results below it flagged 0% of plain malicious commands, and obfuscation can be harmless.
+`CommandAnomalyDetector.train().check(cmd)` returns a score, a decision and the most unusual features.
+
+In the app, send commands to `POST /ingest/commands` (same JSON, size and `x-api-key` rules as the other
+ingest routes) and see flagged ones in the dashboard's **Command obfuscation** tab:
+
+    curl -X POST http://127.0.0.1:8000/ingest/commands -H 'content-type: application/json' \
+         -d '{"commands": [{"command": "ls -la /var/log", "host": "web01", "user": "dev"}]}'
+
+- Body: `commands`, a list of 1 to 500 entries. `command` is 1 to 4,000 characters; longer ones are rejected,
+  not truncated. `host` and `user` are optional and cut to 80 characters.
+- Submitted commands are handled as text only. Nothing executes them, and a test blocks the usual ways
+  of running a process while commands are ingested.
+- Only flagged commands are stored (`commands` table). The others are only counted, since process start.
+- Commands do not pause the metric simulator.
+- The detector trains in the background at startup (2.5 s measured locally); the first batch waits for it.
 The decision comes from logistic regression on character statistics, trained on benign commands and 5
 obfuscation types. An Isolation Forest fitted on benign commands only is reported as a baseline.
 Benign templates, payloads, address ranges and obfuscation types are separate between training and test

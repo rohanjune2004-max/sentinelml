@@ -21,12 +21,14 @@ evaluate.py: run()->{"models":{"zscore"|"ewma"|"iforest"|"ensemble":{"precision"
 sentinel/data/postmortems.json: list of {"id":"PM-001","title","scenario": one of SCENARIOS or "other","symptoms":str,"cause":str,"remediation":[str]}
 
 ## HTTP API (same origin)
-GET /api/state -> {"points":[Point],"incidents":[Incident],"clusters":[Cluster]}
+GET /api/state -> {"points":[Point],"incidents":[Incident],"clusters":[Cluster],"commands":[FlaggedCommand],"command_stats":{"checked":int,"flagged":int}}
+FlaggedCommand = {"id":int,"ts":float,"command":str,"host":str,"user":str,"score":float,"is_anomaly":true,"votes":{"classifier":bool,"outlier":bool},"reasons":[{"feature","z"}]}
 Point = {"ts":epoch seconds float,"metrics":{...},"score","is_anomaly","votes","bands"}
 Incident = {"id":int,"started_at":float,"ended_at":float|null,"status":"open"|"resolved","peak_score":float,
             "contributions":[{"metric","z"}],"clusters":[Cluster],"matches":[Match]}
-GET /api/stream : SSE, each data = {"type":"point","point":Point} | {"type":"incident","incident":Incident} | {"type":"clusters","clusters":[Cluster]}
+GET /api/stream : SSE, each data = {"type":"point","point":Point} | {"type":"incident","incident":Incident} | {"type":"clusters","clusters":[Cluster]} | {"type":"commands","commands":[FlaggedCommand],"stats":{"checked","flagged"}}
 POST /api/simulate/{scenario|normal}  with header "x-sentinel: 1"
 GET /api/evaluation -> evaluate.run() result, or HTTP 202 {"status":"running"} while computing (poll)
 GET /api/incidents/{id}/replay -> {"incident":Incident,"points":[Point]}
 POST /ingest/metrics  (JSON: the metrics)     POST /ingest/logs  (JSON: {"logs":[...]})
+POST /ingest/commands (JSON: {"commands":[{"command":str 1..4000,"host"?:str,"user"?:str}], 1..500 entries; text only, never executed)

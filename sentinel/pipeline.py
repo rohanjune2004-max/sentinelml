@@ -2,6 +2,7 @@
 import time
 from collections import deque
 
+from .ml.commands import CommandAnomalyDetector
 from .ml.detector import AnomalyDetector
 from .ml.retrieval import Retriever, load_postmortems
 from .ml.templates import cluster_logs
@@ -12,8 +13,10 @@ LOG_CONTEXT = 200        # newest log lines considered
 
 
 class Pipeline:
-    def __init__(self, store, publish, detector=None, clock=time.time):
+    def __init__(self, store, publish, detector=None, clock=time.time, command_detector=None):
         self.store, self.publish, self.clock = store, publish, clock
+        self.command_detector = command_detector  # trained on first use if not given
+        self.command_stats = {"checked": 0, "flagged": 0}  # since this process started
         self.detector = detector or AnomalyDetector.train(seed=0)
         self.retriever = Retriever(load_postmortems())
         self.logs = deque(maxlen=LOG_CONTEXT)
@@ -32,6 +35,25 @@ class Pipeline:
             entry = {**log, "ts": self.clock()}
             self.logs.append(entry)
             self.store.add("logs", entry)
+
+    def add_commands(self, entries):
+        """Score command lines with the obfuscation detector. Commands are text only and are never
+        executed. Only flagged commands are stored and published; the rest are counted."""
+        if self.command_detector is None:
+            self.command_detector = CommandAnomalyDetector.train(seed=0)
+        verdicts = self.command_detector.check_many([e["command"] for e in entries])
+        now = self.clock()
+        flagged = []
+        for entry, verdict in zip(entries, verdicts):
+            if verdict["is_anomaly"]:
+                record = {**entry, "ts": now, **verdict}
+                record["id"] = self.store.add("commands", record)
+                self.store.save("commands", record)
+                flagged.append(record)
+        self.command_stats["checked"] += len(entries)
+        self.command_stats["flagged"] += len(flagged)
+        self.publish({"type": "commands", "commands": flagged, "stats": dict(self.command_stats)})
+        return flagged
 
     def add_metrics(self, metrics):
         verdict = self.detector.update(metrics)

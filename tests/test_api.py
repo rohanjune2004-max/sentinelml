@@ -94,7 +94,7 @@ def test_routes_and_error_codes(tmp_path):
             assert (await call(app, "POST", "/api/simulate/nope", headers=[key, (b"x-sentinel", b"1")]))[0] == 404
             assert (await call(app, "POST", "/api/simulate/normal", headers=[key]))[0] == 403
             status, body = await call(app, "GET", "/api/state")
-            assert status == 200 and set(json.loads(body)) == {"points", "incidents", "clusters"}
+            assert status == 200 and set(json.loads(body)) == {"points", "incidents", "clusters", "commands", "command_stats"}
             assert (await call(app, "GET", "/api/incidents/999/replay"))[0] == 404
             # A Host header outside SENTINEL_HOSTS is refused.
             sent = []

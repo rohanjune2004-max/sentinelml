@@ -108,12 +108,22 @@ class CommandAnomalyDetector:
 
     def check(self, cmd):
         """One command -> {"score", "is_anomaly", "votes", "reasons"} (JSON-native types)."""
-        s = {m: float(v[0]) for m, v in self.score([cmd]).items()}
-        z = self._features([cmd])[0]
-        reasons = [{"feature": STAT_NAMES[i], "z": round(float(z[i]), 2)}
-                   for i in np.argsort(-np.abs(z))[:3] if abs(z[i]) > 3]
-        return {"score": s["classifier"], "is_anomaly": s["classifier"] > 0,
-                "votes": {m: s[m] > 0 for m in MODELS}, "reasons": reasons}
+        return self.check_many([cmd])[0]
+
+    def check_many(self, cmds):
+        """check() for a batch, scored in one call. Commands are treated as text only."""
+        if not cmds:
+            return []
+        x = self._features(cmds)
+        raw = {"classifier": self.clf.decision_function(x), "outlier": -self.forest.score_samples(x)}
+        out = []
+        for j, z in enumerate(x):
+            s = {m: float(raw[m][j] - self.thresholds[m]) for m in MODELS}
+            reasons = [{"feature": STAT_NAMES[i], "z": round(float(z[i]), 2)}
+                       for i in np.argsort(-np.abs(z))[:3] if abs(z[i]) > 3]
+            out.append({"score": s["classifier"], "is_anomaly": s["classifier"] > 0,
+                        "votes": {m: s[m] > 0 for m in MODELS}, "reasons": reasons})
+        return out
 
     @classmethod
     def fit(cls, benign, bad, seed=0):

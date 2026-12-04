@@ -103,3 +103,6 @@ td code { display: inline-block; min-width: 14rem; }
   .incident-list { max-height: 14rem; }
   .bars li { grid-template-columns: 100px 1fr 70px; }
 }
+
+/* Flagged commands are untrusted text: keep whitespace visible and wrap long lines. */
+.command-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; }

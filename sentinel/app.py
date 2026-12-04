@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .ml import evaluate
+from .ml.commands import CommandAnomalyDetector
 from .ml.simulator import METRICS, SCENARIOS, Simulator
 from .pipeline import Pipeline
 from .store import Store
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "web/dist"
 MAX_BODY = 512 * 1024
 LEVELS = {"INFO", "WARN", "ERROR"}
+MAX_COMMAND = 4000  # characters; longer commands are rejected, not truncated, so scoring sees what was sent
 LIMITS = {"cpu": 100, "memory": 100, "error_rate": 100}
 
 
@@ -108,6 +110,24 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
         pause_simulator()
         return response
 
+    async def ingest_commands(request: Request):
+        # Commands are stored and scored as text only; nothing here or downstream executes them.
+        authorise(request)
+        items = (await read_json(request)).get("commands")
+        if not isinstance(items, list) or not 0 < len(items) <= 500:
+            raise HTTPException(422, "commands must be a list of 1 to 500 entries")
+        clean = []
+        for item in items:
+            if not (isinstance(item, dict) and isinstance(item.get("command"), str)
+                    and 0 < len(item["command"]) <= MAX_COMMAND
+                    and all(isinstance(item.get(k, ""), str) for k in ("host", "user"))):
+                raise HTTPException(422, f"each entry needs command (1 to {MAX_COMMAND} characters); "
+                                         "host and user are optional strings")
+            clean.append({"command": item["command"], "host": item.get("host", "")[:80],
+                          "user": item.get("user", "")[:80]})
+        # Commands do not feed the metric detector, so the simulator keeps running.
+        return enqueue("commands", clean)
+
     async def simulate_scenario(request: Request, name: str):
         authorise(request)
         # Custom header: browsers cannot send it cross-site without a CORS preflight.
@@ -126,7 +146,9 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
     async def current():
         return JSONResponse({"points": state["store"].recent("points", 300),
                              "incidents": state["store"].recent("incidents", 50)[::-1],
-                             "clusters": state["pipeline"].clusters})
+                             "clusters": state["pipeline"].clusters,
+                             "commands": state["store"].recent("commands", 100),
+                             "command_stats": state["pipeline"].command_stats})
 
     async def replay(incident_id: int):
         incident = state["store"].incident(incident_id)
@@ -170,6 +192,10 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
             try:
                 if kind == "metrics":
                     state["pipeline"].add_metrics(payload)
+                elif kind == "commands":
+                    if state["pipeline"].command_detector is None:
+                        state["pipeline"].command_detector = await state["command_training"]
+                    state["pipeline"].add_commands(payload)
                 else:
                     state["pipeline"].add_logs(payload)
             except Exception:  # one bad batch must not stop the stream
@@ -193,18 +219,23 @@ def create_app(db_path=None, simulate=True, interval=1.0, api_key=None):
         state["sim"] = Simulator(seed=1234)
         state["inbox"] = asyncio.Queue(maxsize=1000)
         state["external"] = False
+        # Train the command obfuscation detector off the event loop; the first batch waits for it.
+        state["command_training"] = asyncio.create_task(asyncio.to_thread(CommandAnomalyDetector.train))
         tasks = [asyncio.create_task(process())]
         if simulate:
             tasks.append(asyncio.create_task(feed()))
         yield
         for task in tasks:
             task.cancel()
+        with contextlib.suppress(BaseException):
+            await state["command_training"]
         state["store"].close()
 
     app = FastAPI(title="SentinelML", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
     app.post("/ingest/metrics", status_code=202)(ingest_metrics)
     app.post("/ingest/logs", status_code=202)(ingest_logs)
+    app.post("/ingest/commands", status_code=202)(ingest_commands)
     app.post("/api/simulate/{name}")(simulate_scenario)
     app.get("/api/state")(current)
     app.get("/api/stream")(stream)
