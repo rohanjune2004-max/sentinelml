@@ -53,6 +53,22 @@ the detectors, no tuning. This is not the official NAB score. 10.6% of scored po
 Untested explanations: thresholds fitted on a short early period do not survive drift, and
 requiring consecutive points suppresses coverage of long labelled windows.
 
+### Tuning split (in progress)
+The table above was computed on all 24 files before any tuning, so every file has been seen once.
+Since then the files are split into 12 for tuning and 12 held out (`sentinel/data/nab_split.json`,
+stratified by group, fixed before tuning). The held-out files have not been scored since the split.
+
+    python -m sentinel.ml.nab ../NAB --split tune                      # fixed thresholds
+    python -m sentinel.ml.nab ../NAB --split tune --window 2001 --quantile 99 --debounce 1
+    python -m sentinel.ml.nab ../NAB --tune                            # grid, tuning split only
+
+Findings on the tuning split only (not validated):
+- Rolling quantile thresholds (`--window`) do not beat fixed ones. Best ensemble F1 0.039 vs 0.036
+  for fixed thresholds with the same debounce, with more false alarm episodes (365 vs 247).
+- Debounce matters more: with debounce 1, the z-score hits 22 of 23 windows rather than 9, but its
+  false alarm episodes grow from 38 to 563.
+- Point F1 rewards alarming often, so it is a poor objective on its own here.
+
 ## Substitutions and limits
 - Starlette rather than FastAPI; `sqlite3` rather than SQLAlchemy.
 - React with esbuild rather than Next.js; plain CSS rather than Tailwind.
