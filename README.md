@@ -26,7 +26,8 @@ All numbers below come from the commands shown next to them, except one marked e
 ## 1. Metric detectors on SYNTHETIC data
     python -m sentinel.ml.evaluate
 
-20 held-out fault episodes (4 seeds x 5 scenarios). Detector trained and thresholded on separate fault-free seeds.
+20 test fault episodes (4 seeds x 5 scenarios), each 200 normal + 90 fault + 60 recovery points. The detector
+was trained and thresholded on separate fault-free seeds, and no detector setting was tuned on the test episodes.
 
 | Model | Precision | Recall | F1 | False positive rate | Mean time to detect (s) |
 |---|---|---|---|---|---|
@@ -36,11 +37,18 @@ All numbers below come from the commands shown next to them, except one marked e
 | Ensemble | 0.966 | 0.591 | 0.734 | 0.007 | 4.8 |
 
 - **The plain z-score beats the ensemble on every column**, including time to detect (4.7 s vs 4.8 s).
-- EWMA has the worst false positive rate (9.5%).
+- EWMA has the worst false positive rate (9.5%). All 495 of its false positive points fall in the
+  recovery phase after a fault, none before it.
 - The ensemble detected 20 of 20 faults. Memory leaks took 16 s on average; the other scenarios took 2 s.
-- Runbook retrieval, replayed through the live pipeline: top-1 0.65, top-3 0.90 over 20 episodes.
-- 19 of 20 episodes produced one incident; 1 produced two. The quiet period that closes an incident
-  (30 points) was chosen on these same episodes, so the incident and retrieval numbers are not held out.
+- Runbook retrieval: top-1 0.65, top-3 0.90 over 20 episodes. Each episode is replayed through the live
+  pipeline, one simulated second per point, and the runbook matches of the first incident opened at or after
+  the fault start are scored. The pipeline's query is that incident's contributing metrics plus its WARN/ERROR
+  log-cluster templates. A hit means a returned postmortem's scenario equals the injected one; an episode with
+  no incident would count as a miss.
+- 19 of 20 episodes produced one incident; 1 produced two.
+- **The incident and retrieval figures are not held out.** The 30-point quiet period that closes an incident
+  was chosen after looking at incident fragmentation on these same test episodes, so both are optimistic.
+  The detection table above does not use the pipeline and is not affected.
 
 ## 2. Metric detectors on public data (NAB)
     git clone --depth 1 https://github.com/numenta/NAB ../NAB      # measured at commit ea702d7

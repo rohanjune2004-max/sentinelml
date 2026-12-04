@@ -14,18 +14,27 @@ Setup
 - Feature importance: permutation importance for the IsolationForest alone,
   measured as the drop in ROC AUC of its raw score on the test points when one
   feature column is shuffled (mean over PERM_REPEATS shuffles).
-- Retrieval: for each test episode, the simulator logs emitted during the
-  fault are clustered with templates.cluster_logs, and the templates of the
-  WARN/ERROR clusters form the query. A hit means the returned postmortem's
-  "scenario" field equals the injected scenario.
+- Retrieval and incidents: each test episode is replayed through the live
+  Pipeline, one simulated second per point. Retrieval scores the runbook
+  matches stored for the first incident opened at or after the fault start.
+  The pipeline builds that query from the incident's contributing metrics
+  (|z| >= 3) and the templates of WARN/ERROR log clusters from 10 s before the
+  incident onwards (normal traffic also emits WARN/ERROR lines), refreshed
+  every REFRESH_EVERY points while the detector is anomalous. A hit means a
+  returned postmortem's "scenario" field equals the injected scenario; an
+  episode with no incident counts as a miss.
+- Not held out: QUIET_POINTS_TO_RESOLVE (30 points), which closes an incident,
+  was chosen after looking at incident fragmentation on these same test
+  episodes. It affects the incident counts and the retrieval figures, not the
+  detection metrics, which do not use the pipeline.
 """
 import time
 
 import numpy as np
 from sklearn.metrics import roc_auc_score
 
-from .detector import DEBOUNCE, FEATURE_NAMES, AnomalyDetector, calibration_seeds, train_seeds
-from .retrieval import Retriever, load_postmortems
+from .detector import CAL_QUANTILE, DEBOUNCE, FEATURE_NAMES, AnomalyDetector, calibration_seeds, train_seeds
+from .retrieval import load_postmortems
 from .simulator import SCENARIOS, Simulator
 
 TEST_SEEDS = [30_000 + i for i in range(4)]
@@ -102,10 +111,10 @@ def _live_diagnosis(det, points, fault_start):
 
 
 def run():
+    from ..pipeline import QUIET_POINTS_TO_RESOLVE  # local import, as in _live_diagnosis
     t0 = time.time()
     det = AnomalyDetector.train(seed=0)
     docs = load_postmortems()
-    retriever = Retriever(docs)
 
     all_labels, all_feats, all_iscore = [], [], []
     all_alarms = {m: [] for m in MODELS}
@@ -144,6 +153,9 @@ def run():
             incident_counts.append(count)
 
     labels = np.concatenate(all_labels)
+    phase = np.tile(np.r_[np.zeros(NORMAL_STEPS), np.ones(FAULT_STEPS), np.full(RECOVERY_STEPS, 2)], len(all_labels))
+    ewma_alarms = np.concatenate(all_alarms["ewma"])
+    ewma_fp = {"normal": int(np.sum(ewma_alarms & (phase == 0))), "recovery": int(np.sum(ewma_alarms & (phase == 2)))}
     models = {m: _metrics(labels, np.concatenate(all_alarms[m]), ttds[m]) for m in MODELS}
 
     feats = np.vstack(all_feats)
@@ -161,18 +173,24 @@ def run():
 
     notes = [
         f"Train seeds {train_seeds(0)}, calibration seeds {calibration_seeds(0)}, test episode seeds "
-        f"{TEST_SEEDS[0] * 10}..{TEST_SEEDS[-1] * 10 + len(SCENARIOS) - 1}; all disjoint.",
-        "Thresholds are the 99.5th percentile of each model's score on fault-free calibration runs; "
-        "nothing was tuned on test seeds.",
+        f"{', '.join(f'{s * 10}-{s * 10 + len(SCENARIOS) - 1}' for s in TEST_SEEDS)}; all disjoint.",
+        f"Detector thresholds are the {CAL_QUANTILE * 100:g}th percentile of each model's score on fault-free "
+        "calibration runs; no detector setting was tuned on test seeds. Not held out: the "
+        f"{QUIET_POINTS_TO_RESOLVE}-point quiet period that closes an incident was chosen after looking at "
+        "incident fragmentation on these test episodes, so the incident counts and retrieval figures are "
+        "optimistic. Detection metrics do not use it.",
         f"Ensemble rule: >=2 of 3 model votes for {DEBOUNCE} consecutive points. Per-model rows use the same debounce.",
         f"Episodes: {NORMAL_STEPS} normal + {FAULT_STEPS} fault + {RECOVERY_STEPS} recovery steps; "
         "point-level metrics count the whole fault window as positive, so ramp-up and debounce lag lower recall.",
         f"IsolationForest ROC AUC on test points: {base_auc:.3f}. Importance = mean AUC drop when the feature is shuffled.",
-        "Retrieval queries are WARN/ERROR log templates mined from simulator logs during each fault "
-        "(including benign background WARN/ERROR lines), matched against the postmortem 'scenario' field. "
-        f"Corpus has {len(docs)} postmortems.",
-        "EWMA false positives come mostly from the recovery phase: after a fault stops, the EWMA is "
-        "still adapted to faulty values, so the return to normal looks like a jump.",
+        "Retrieval replays each episode through the live Pipeline and scores the runbook matches of the "
+        "first incident opened at or after the fault start; the pipeline's query is that incident's "
+        "contributing metrics (|z| >= 3) plus its WARN/ERROR log-cluster templates (normal traffic also "
+        "emits WARN/ERROR lines). A hit means a returned postmortem's 'scenario' equals the injected "
+        f"scenario; an episode with no incident is a miss. Corpus has {len(docs)} postmortems.",
+        f"EWMA false positives by phase: {ewma_fp['normal']} in normal, {ewma_fp['recovery']} in recovery. "
+        "A likely cause: after a fault stops, the EWMA is still adapted to faulty values, so the return to "
+        "normal looks like a jump.",
         "Data is synthetic: the simulator and postmortems were written by the same team, so these numbers "
         "describe this toy setup, not real production behaviour.",
         f"Incidents opened per episode in the live replay: {sum(c == 1 for c in incident_counts)} of "
