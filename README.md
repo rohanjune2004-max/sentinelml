@@ -69,6 +69,41 @@ Findings on the tuning split only (not validated):
   false alarm episodes grow from 38 to 563.
 - Point F1 rewards alarming often, so it is a poor objective on its own here.
 
+## Command-log anomaly module (SYNTHETIC data)
+`sentinel/ml/commands.py` flags obfuscated shell command lines. `CommandAnomalyDetector.train().check(cmd)`
+returns a score, a decision and the most unusual features. It is not wired into the API or dashboard yet.
+
+    python -m sentinel.ml.commands              # final report
+    python -m sentinel.ml.commands --validate   # validation inside the training data
+
+The decision comes from logistic regression on generic character statistics, trained on benign commands
+and 5 obfuscation types. An Isolation Forest fitted on benign commands only is reported as a baseline.
+Thresholds target 1% false positives on commands from templates the model has not seen.
+
+Splits (`sentinel/ml/command_corpus.py`): benign templates, malicious payloads, address ranges and
+obfuscation types are all separate between training and test. Malicious commands use reserved addresses only.
+
+| Test set (500 commands each) | Classifier flagged | Classifier ROC AUC |
+|---|---|---|
+| Benign, unseen templates / fresh templates | 0.0% / 0.0% | n/a |
+| 5 seen types, new payloads (mean) | 58% | 1.00 |
+| 6 held-out types (mean) | 35% | 0.32 to 1.00 |
+| 3 fresh types, written after the design was fixed (mean) | 48% | 1.00 |
+| Plain malicious commands, no obfuscation | 0% | 0.80 |
+
+Per type: octal escapes 100%, gzip+base64 60%, substring slicing 48%, and backslash insertion, string
+reversal and glob paths 0%. Fresh: xxd hex 100%, brace expansion 45%, rot13 0%. The baseline flagged nothing.
+
+**Read this with care:**
+- The first test run used a different design (in-sample thresholds, character n-grams). It flagged 27%
+  of benign commands from unseen templates, so its 87% detection on held-out types meant little. The
+  design was then changed using validation inside the training data only. The held-out types had been
+  seen once by then; the fresh types and fresh benign templates were written afterwards and scored once.
+- The thresholds turned out stricter than intended: 0% false positives rather than 1%. Most AUCs are
+  near 1.0, so a looser threshold would catch more, but none has been chosen without the test data.
+- It detects obfuscation, not intent. Backslash insertion looks like ordinary commands to it (AUC 0.32).
+- The generator, features and held-out types were all written by the same AI author, so these numbers are optimistic.
+
 ## Substitutions and limits
 - FastAPI with SQLAlchemy Core on SQLite. Request bodies are validated by hand to keep a 512 KiB size cap,
   so `/docs` lists the routes but not their body schemas. Errors are JSON `{"detail": ...}`.

@@ -12,6 +12,7 @@ detector.py: class AnomalyDetector: classmethod train(seed=0); reset();
 templates.py: mask(message)->str; cluster_logs(logs)->[{"cluster":int,"template":str,"count":int,"level":str,"services":[str],"example":str}] by count desc
 retrieval.py: load_postmortems()->list from sentinel/data/postmortems.json; class Retriever(docs): search(query,k=3)->
   [{"id","title","cause","remediation":[str],"score":float,"bm25_rank":int,"dense_rank":int,"confidence":float 0..1}]
+commands.py: class CommandAnomalyDetector: classmethod train(seed=0); check(command)->{"score":float,"is_anomaly":bool,"votes":{"classifier":bool,"outlier":bool},"reasons":[{"feature":str,"z":float}]}
 evaluate.py: run()->{"models":{"zscore"|"ewma"|"iforest"|"ensemble":{"precision","recall","f1","false_positive_rate","mttd",
      "confusion":{"tp","fp","fn","tn"}}},"by_scenario":{s:{"detected":int,"total":int,"mttd":float|null}},
      "feature_importance":[{"feature":str,"importance":float}],"retrieval":{"top1":float,"top3":float,"queries":int},"notes":[str]}
