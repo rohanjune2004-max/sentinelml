@@ -175,6 +175,9 @@ def run():
         "still adapted to faulty values, so the return to normal looks like a jump.",
         "Data is synthetic: the simulator and postmortems were written by the same team, so these numbers "
         "describe this toy setup, not real production behaviour.",
+        f"Incidents opened per episode in the live replay: {sum(c == 1 for c in incident_counts)} of "
+        f"{len(incident_counts)} episodes opened exactly one, {sum(c == 0 for c in incident_counts)} none, "
+        f"{sum(c > 1 for c in incident_counts)} more than one.",
         f"Evaluation took {time.time() - t0:.1f}s.",
     ]
     return {
